@@ -11,37 +11,29 @@ class InventoryApp:
         self.root.title("Inventory Filter Tool")
         self.root.geometry("750x550")
 
-        # Variables for paths
         self.raw_file_path = tk.StringVar()
         self.log_file_path = tk.StringVar()
         self.output_dir_path = tk.StringVar()
 
-        # UI Layout
         main_frame = ttk.Frame(root, padding="20")
         main_frame.pack(expand=True, fill="both")
 
-        # 1. Raw Material File
         ttk.Label(main_frame, text="1. Select Raw Material Biochemicals:").grid(row=0, column=0, sticky="w")
         ttk.Entry(main_frame, textvariable=self.raw_file_path, width=70).grid(row=1, column=0, pady=5)
         ttk.Button(main_frame, text="Browse", command=self.select_raw).grid(row=1, column=1, padx=5)
 
-        # 2. Receiving Track Log File
         ttk.Label(main_frame, text="2. Select QF 68-Receiving Track Log:").grid(row=2, column=0, sticky="w",
                                                                                             pady=10)
         ttk.Entry(main_frame, textvariable=self.log_file_path, width=70).grid(row=3, column=0, pady=5)
         ttk.Button(main_frame, text="Browse", command=self.select_log).grid(row=3, column=1, padx=5)
 
-        # 3. Output Directory
         ttk.Label(main_frame, text="3. Select Output Folder:").grid(row=4, column=0, sticky="w", pady=10)
         ttk.Entry(main_frame, textvariable=self.output_dir_path, width=70).grid(row=5, column=0, pady=5)
         ttk.Button(main_frame, text="Browse", command=self.select_output).grid(row=5, column=1, padx=5)
 
-        # Execution Button
         self.run_btn = ttk.Button(main_frame, text="RUN", command=self.run_process)
         self.run_btn.grid(row=6, column=0, columnspan=2, pady=25)
 
-        # Log Display
-        ttk.Label(main_frame, text="Processing Logs:").grid(row=7, column=0, sticky="w")
         self.log_box = tk.Listbox(main_frame, height=10, width=100)
         self.log_box.grid(row=8, column=0, columnspan=2, pady=5)
 
@@ -110,23 +102,33 @@ class InventoryApp:
 
             df_raw = pd.read_excel(raw_p, sheet_name='Step 4 raw material', header=header_row_index, engine='openpyxl')
 
-            # Identify the percentage column
+            # Limit columns to A-M (indices 0 to 12)
+            # We use min() to avoid error if file has fewer than 13 columns
+            max_cols = min(13, len(df_raw.columns))
+            df_raw = df_raw.iloc[:, 0:max_cols]
+            self.add_log(f"Processing {max_cols} columns (A-M range).")
+
+            # Find percentage column
             percent_col = None
             for col in df_raw.columns:
                 if "30%" in str(col).replace(" ", ""):
                     percent_col = col
                     break
-
             if percent_col is None:
-                percent_col = df_raw.columns[9]
-                self.add_log(f"Using default column index 10: {percent_col}")
+                percent_col = df_raw.columns[9] if len(df_raw.columns) > 9 else df_raw.columns[-1]
 
-            # Filter data
+            # Percentage Filter
             numeric_vals = pd.to_numeric(df_raw[percent_col], errors='coerce')
             df_filtered = df_raw[numeric_vals <= 0.3].copy()
-            self.add_log(f"Rows matching <=30%: {len(df_filtered)}")
 
-            # 3. Match and Exclude
+            # K-Column Content Filter (Index 10)
+            if len(df_filtered.columns) >= 11:
+                k_col_name = df_filtered.columns[10]
+                exclude_list = ["SANGON 杂项", "BBI-MADE"]
+                df_filtered = df_filtered[~df_filtered[k_col_name].astype(str).str.strip().isin(exclude_list)]
+                self.add_log("Filtered K-column keywords.")
+
+            # 3. ID Matching
             def is_received(row):
                 for cell in row:
                     clean_id = self.extract_id(cell)
@@ -137,21 +139,15 @@ class InventoryApp:
             mask_received = df_filtered.apply(is_received, axis=1)
             final_df = df_filtered[~mask_received].copy()
 
-            # --- NEW LOGIC: Clean 'Unnamed' headers ---
-            # Rename columns that contain 'Unnamed' to empty strings
-            new_columns = []
-            for col in final_df.columns:
-                if "Unnamed" in str(col):
-                    new_columns.append("")
-                else:
-                    new_columns.append(col)
-            final_df.columns = new_columns
+            # --- FIXED: Dynamic Header Cleaning ---
+            # Instead of using a fixed list, we generate it based on current columns
+            final_df.columns = ["" if "Unnamed" in str(col) else col for col in final_df.columns]
 
-            self.add_log(f"Excluded received items: {mask_received.sum()}")
+            self.add_log(f"Exporting {len(final_df)} records...")
 
             # 4. Save
             final_df.to_excel(save_p, index=False)
-            self.add_log(f"SUCCESS: Saved to {save_p}")
+            self.add_log(f"SUCCESS: File saved to folder.")
             messagebox.showinfo("Success", f"Process Completed!\nFile: {save_p}")
 
         except Exception as e:
